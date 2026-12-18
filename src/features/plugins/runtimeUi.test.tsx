@@ -5,7 +5,8 @@ import { useRemote } from "@/platform/remote";
 import { provideAgentsService, useConsoleRules } from "@/workbench/contributions";
 import { MessagesHost } from "@/workbench/messages";
 import { createMemoryPluginsBackend, setPluginsBackend, type PluginsBackend } from "./backend";
-import { handleRuntimeEvent } from "./runtimeUi";
+import { handleRuntimeEvent, refreshEventKinds, startRuntimeUi } from "./runtimeUi";
+import { setEnvironment as setHttpClientEnvironment, useHttpClient } from "@/features/http-client/store";
 
 const URL_FROM_SERVER = "https://example.com/login?state=abc&redirect=https%3A%2F%2Fexample.org%2Fcallback";
 const remote: RemoteSession = {
@@ -201,5 +202,62 @@ describe("console rules from a plugin", () => {
     expect(useConsoleRules.getState().providers.get("acme.grep")).toEqual([rule]);
     handleRuntimeEvent({ type: "consoleRulesChanged", pluginId: "acme.grep", rules: [] });
     expect(useConsoleRules.getState().providers.has("acme.grep")).toBe(false);
+  });
+});
+
+describe("HTTP client environment sync with a plugin", () => {
+  afterEach(() => {
+    useHttpClient.setState({ envByFile: {} });
+    setPluginsBackend(createMemoryPluginsBackend());
+  });
+
+  it("updates native HTTP client environment when a plugin requests a change", () => {
+    const file = "/work/demo.http";
+    expect(
+      handleRuntimeEvent({
+        type: "httpEnvironmentChanged",
+        pluginId: "openidea.http-client",
+        path: file,
+        environment: "pre",
+      }),
+    ).toBe(true);
+    expect(useHttpClient.getState().envByFile[file]).toBe("pre");
+
+    handleRuntimeEvent({
+      type: "httpEnvironmentChanged",
+      pluginId: "openidea.http-client",
+      path: file,
+      environment: null,
+    });
+    expect(useHttpClient.getState().envByFile[file]).toBeUndefined();
+  });
+
+  it("emits httpEnvironmentChanged workbench event when native HTTP environment changes", async () => {
+    const postEvents = vi.fn().mockResolvedValue(undefined);
+    const base = createMemoryPluginsBackend();
+    setPluginsBackend({
+      ...base,
+      eventKinds: vi.fn().mockResolvedValue(["http-environment-changed"]),
+      postEvents,
+    });
+
+    const stop = startRuntimeUi();
+    try {
+      refreshEventKinds();
+      await vi.waitFor(() => expect(base).toBeDefined());
+      await Promise.resolve();
+      await Promise.resolve();
+
+      setHttpClientEnvironment("/work/demo.http", "fat");
+      await vi.waitFor(() =>
+        expect(postEvents).toHaveBeenCalledWith(
+          expect.arrayContaining([
+            { kind: "httpEnvironmentChanged", value: { path: "/work/demo.http", environment: "fat" } },
+          ]),
+        ),
+      );
+    } finally {
+      stop();
+    }
   });
 });
